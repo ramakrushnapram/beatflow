@@ -31,6 +31,7 @@ interface AudioProviderProps {
 export const AudioProvider: React.FC<AudioProviderProps> = ({ children }) => {
   const soundRef = useRef<Howl | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isPlayingRef = useRef(false);
 
   const {
     currentSong,
@@ -45,57 +46,118 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children }) => {
 
   const { addToRecentlyPlayed } = useLibraryStore();
 
+  // Keep ref sync with isPlaying to avoid closure staleness
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  // Debug: Log state changes
+  useEffect(() => {
+    console.log('[AudioProvider] currentSong:', currentSong?.title, 'isPlaying:', isPlaying);
+  }, [currentSong, isPlaying]);
+
   // Initialize or change audio source
   useEffect(() => {
-    if (currentSong) {
-      // Unload previous sound
-      if (soundRef.current) {
-        soundRef.current.unload();
-      }
+    if (!currentSong) return;
 
-      // Create new Howl instance
-      soundRef.current = new Howl({
-        src: [currentSong.audioUrl],
-        html5: true,
-        volume: volume,
-        onload: () => {
-          if (soundRef.current) {
-            setDuration(soundRef.current.duration() || currentSong.duration);
-          }
-        },
-        onloaderror: (_id: number, error: any) => {
-          console.error('Error loading audio:', error);
-          setIsPlaying(false);
-        },
-        onplay: () => {
-          setIsPlaying(true);
-          // Add to recently played
-          addToRecentlyPlayed(currentSong);
-        },
-        onpause: () => setIsPlaying(false),
-        onstop: () => setIsPlaying(false),
-        onend: () => {
-          if (repeat === 'one') {
-            soundRef.current?.seek(0);
-            soundRef.current?.play();
-          } else {
-            playNext();
-          }
-        },
-      });
+    console.log('[AudioProvider] Loading song:', currentSong.title, 'URL:', currentSong.audioUrl);
 
-      // Start playing if isPlaying is true
-      if (isPlaying) {
-        soundRef.current.play();
-      }
+    // Unload previous sound
+    if (soundRef.current) {
+      console.log('[AudioProvider] Unloading previous sound');
+      soundRef.current.unload();
     }
 
+    // Create new Howl instance
+    const howl = new Howl({
+      src: [currentSong.audioUrl],
+      html5: true,
+      volume: volume,
+      preload: true,
+      onload: () => {
+        console.log('[AudioProvider] Sound loaded, duration:', howl.duration());
+        if (soundRef.current) {
+          setDuration(howl.duration() || currentSong.duration);
+          // Auto-play if isPlaying was true when we started
+          if (isPlayingRef.current) {
+            console.log('[AudioProvider] Auto-playing after load');
+            howl.play();
+          }
+        }
+      },
+      onloaderror: (id: number, error: any) => {
+        console.error('[AudioProvider] Error loading audio:', error, 'soundId:', id);
+        setIsPlaying(false);
+      },
+      onplay: () => {
+        console.log('[AudioProvider] Sound started playing');
+        setIsPlaying(true);
+        // Add to recently played
+        addToRecentlyPlayed(currentSong);
+      },
+      onpause: () => {
+        console.log('[AudioProvider] Sound paused');
+        setIsPlaying(false);
+      },
+      onstop: () => {
+        console.log('[AudioProvider] Sound stopped');
+        setIsPlaying(false);
+      },
+      onend: () => {
+        console.log('[AudioProvider] Sound ended naturally');
+        if (repeat === 'one') {
+          console.log('[AudioProvider] Repeating one');
+          howl.seek(0);
+          howl.play();
+        } else {
+          playNext();
+        }
+      },
+      onplayerror: (id: number, error: any) => {
+        console.error('[AudioProvider] Play error:', error, 'soundId:', id);
+        setIsPlaying(false);
+      },
+    });
+
+    soundRef.current = howl;
+
+    // Return cleanup function
     return () => {
+      console.log('[AudioProvider] Cleaning up sound effect');
       if (soundRef.current) {
         soundRef.current.unload();
+        soundRef.current = null;
       }
     };
-  }, [currentSong?.id]);
+  }, [currentSong?.id, volume, repeat, playNext, addToRecentlyPlayed, setDuration]);
+
+  // Handle play/pause state changes
+  useEffect(() => {
+    if (!soundRef.current) {
+      console.log('[AudioProvider] No sound to control');
+      return;
+    }
+
+    console.log('[AudioProvider] isPlaying changed to:', isPlaying);
+
+    if (isPlaying) {
+      soundRef.current.play();
+      console.log('[AudioProvider] Playing sound (via isPlaying effect)');
+      startProgressTracking();
+    } else {
+      soundRef.current.pause();
+      console.log('[AudioProvider] Paused sound');
+      stopProgressTracking();
+    }
+  }, [isPlaying]);
+
+  // Handle volume changes
+  useEffect(() => {
+    if (soundRef.current) {
+      Howler.volume(volume);
+      console.log('[AudioProvider] Volume set to:', volume);
+    }
+  }, [volume]);
 
   // Handle play/pause state changes
   useEffect(() => {
